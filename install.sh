@@ -155,6 +155,24 @@ FALLBACK_MODELS = [
     "particle-ai/particle-1:free",
 ]
 
+# 画像対応モデルが全滅/拒否した時に、画像なしで試すテキストモデル
+TEXT_FALLBACK_MODELS = [
+    "z-ai/glm-5.3:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "prime-intellect/intellect-4:free",
+]
+
+REFUSAL_MARKERS = (
+    "i can't", "i cannot", "i can not", "i'm not able", "i am not able",
+    "i'm unable", "i am unable", "unable to generate", "unable to create",
+    "申し訳", "できません", "お手伝いできません",
+)
+
+
+def _looks_like_refusal(text):
+    low = text.strip().lower()
+    return any(m in low for m in REFUSAL_MARKERS)
+
 
 def _endpoint_and_key(api):
     if api == "Gemini":
@@ -169,6 +187,13 @@ def _endpoint_and_key(api):
         os.environ.get("OPENROUTER_API_KEY", "").strip(),
         "OPENROUTER_API_KEY",
     )
+
+
+def _extract_text(data):
+    try:
+        return (data["choices"][0]["message"]["content"] or "").strip()
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
 
 
 def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120, image_data_url=None):
@@ -190,17 +215,19 @@ def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120
             {"type": "text", "text": japanese},
             {"type": "image_url", "image_url": {"url": image_data_url}},
         ]
-    models = [model.strip()]
+    attempts = [(model.strip(), True)]
     if api == "OpenRouter":
-        models += [m for m in FALLBACK_MODELS if m != model.strip()]
+        attempts += [(m, True) for m in FALLBACK_MODELS if m != model.strip()]
+        attempts += [(m, False) for m in TEXT_FALLBACK_MODELS]
     data = None
     last_error = None
-    for attempt_model in models:
+    for attempt_model, use_image in attempts:
+        content = user_content if use_image else japanese.strip()
         payload = {
             "model": attempt_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
+                {"role": "user", "content": content},
             ],
             "temperature": float(temperature),
         }
@@ -216,8 +243,14 @@ def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+            text_out = _extract_text(data)
+            if not text_out or _looks_like_refusal(text_out):
+                print(f"[LLMプロンプト変換] {attempt_model} が拒否しました。次のモデルを試します")
+                last_error = RuntimeError(f"全モデルが拒否/失敗しました。最後の応答: {text_out[:200]}")
+                data = None
+                continue
             if attempt_model != model.strip():
-                print(f"[LLMプロンプト変換] {model.strip()} が混雑のため {attempt_model} で変換しました")
+                print(f"[LLMプロンプト変換] {model.strip()} の代わりに {attempt_model} で変換しました")
             break
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:500]
