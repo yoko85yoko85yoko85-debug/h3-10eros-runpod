@@ -153,13 +153,18 @@ FALLBACK_MODELS = [
     "google/gemma-4-26b-a4b-it:free",
     "nvidia/nemotron-3.5-super-vl:free",
     "particle-ai/particle-1:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 ]
 
 # 画像対応モデルが全滅/拒否した時に、画像なしで試すテキストモデル
 TEXT_FALLBACK_MODELS = [
-    "z-ai/glm-5.3:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "recursive/flint-v1.1:free",
     "prime-intellect/intellect-4:free",
+    "z-ai/glm-5.3:free",
+    "liquid/lfm-3-1.7b:free",
+    "scaledown/toolcall:free",
 ]
 
 REFUSAL_MARKERS = (
