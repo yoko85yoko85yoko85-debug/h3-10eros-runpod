@@ -148,6 +148,14 @@ non_diegetic_music: N/A
 - Keep every detail from the Japanese instruction; do not add new characters or events."""
 
 
+# 無料モデルの共有枠が429の時に順に試す代替（画像対応モデル）
+FALLBACK_MODELS = [
+    "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "particle-ai/particle-1:free",
+]
+
+
 def _endpoint_and_key(api):
     if api == "Gemini":
         # Gemini の OpenAI 互換エンドポイント
@@ -182,31 +190,45 @@ def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120
             {"type": "text", "text": japanese},
             {"type": "image_url", "image_url": {"url": image_data_url}},
         ]
-    payload = {
-        "model": model.strip(),
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_content},
-        ],
-        "temperature": float(temperature),
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")[:500]
-        raise RuntimeError(f"{api} API エラー HTTP {e.code}: {body}") from e
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"{api} API に接続できません: {e.reason}") from e
+    models = [model.strip()]
+    if api == "OpenRouter":
+        models += [m for m in FALLBACK_MODELS if m != model.strip()]
+    data = None
+    last_error = None
+    for attempt_model in models:
+        payload = {
+            "model": attempt_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": float(temperature),
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if attempt_model != model.strip():
+                print(f"[LLMプロンプト変換] {model.strip()} が混雑のため {attempt_model} で変換しました")
+            break
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:500]
+            last_error = RuntimeError(f"{api} API エラー HTTP {e.code} ({attempt_model}): {body}")
+            if e.code != 429:
+                raise last_error from e
+            print(f"[LLMプロンプト変換] {attempt_model} は429（共有枠の上限）。次のモデルを試します")
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"{api} API に接続できません: {e.reason}") from e
+    if data is None:
+        raise last_error
 
     try:
         text = data["choices"][0]["message"]["content"]
