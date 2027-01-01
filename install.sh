@@ -133,12 +133,18 @@ DEFAULT_SYSTEM_PROMPT = """You convert a short Japanese instruction into a detai
 The attached image, if any, is the fixed first frame of the video. Describe the motion starting from exactly that pose, framing, clothing and scene. Keep the person's face, body, clothing and the background consistent with the image unless the instruction explicitly changes them (for example undressing). Do not invent a different outfit, location or camera angle.
 
 Rules:
-- Output ONLY the English prompt. No explanations, no headings, no quotation marks around the whole prompt.
-- Order: subject and action/motion first, then camera, then sound, and end with: Natural motion, realistic style.
+- Output ONLY the English prompt in exactly this structure, with a blank line between sections. No explanations, no extra headings, no quotation marks around the whole prompt:
+
+<One detailed paragraph: subject, appearance as in the image, action/motion in sequence, then camera. End the paragraph with: Natural motion, realistic style.>
+
+overall_soundscape: <ambient sounds, voices and dialogue lines if given, as a comma-separated list>
+
+non_diegetic_music: N/A
+
 - Describe motion concretely and in sequence, fitting the requested duration if given. Cut wasted transit.
 - Camera: keep it fixed unless instructed otherwise. Always include wording that there is no zoom in and no zoom out, and no cutaway.
 - If a man is present but not the actor, state explicitly that he remains completely still and motionless.
-- Sound: describe the soundscape (ambient sounds, voices, dialogue lines if given). State no background music unless instructed.
+- Music: non_diegetic_music is always exactly N/A. Never add background music.
 - Keep every detail from the Japanese instruction; do not add new characters or events."""
 
 
