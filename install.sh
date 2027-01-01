@@ -128,7 +128,9 @@ import os
 import urllib.error
 import urllib.request
 
-DEFAULT_SYSTEM_PROMPT = """You convert a short Japanese instruction into a detailed English prompt for a video generation model (MiniMax H3).
+DEFAULT_SYSTEM_PROMPT = """You convert a short Japanese instruction into a detailed English prompt for a video generation model (MiniMax H3 FL2VA: first-frame-to-video).
+
+The attached image, if any, is the fixed first frame of the video. Describe the motion starting from exactly that pose, framing, clothing and scene. Keep the person's face, body, clothing and the background consistent with the image unless the instruction explicitly changes them (for example undressing). Do not invent a different outfit, location or camera angle.
 
 Rules:
 - Output ONLY the English prompt. No explanations, no headings, no quotation marks around the whole prompt.
@@ -155,7 +157,7 @@ def _endpoint_and_key(api):
     )
 
 
-def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120):
+def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120, image_data_url=None):
     """LLM を呼んで英語プロンプト文字列を返す。失敗時は RuntimeError。"""
     url, key, env_name = _endpoint_and_key(api)
     if not key:
@@ -168,11 +170,17 @@ def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120
     if not model.strip():
         raise RuntimeError("「モデル名」が空です。")
 
+    user_content = japanese
+    if image_data_url:
+        user_content = [
+            {"type": "text", "text": japanese},
+            {"type": "image_url", "image_url": {"url": image_data_url}},
+        ]
     payload = {
         "model": model.strip(),
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": japanese},
+            {"role": "user", "content": user_content},
         ],
         "temperature": float(temperature),
     }
@@ -207,6 +215,25 @@ def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120
     return text
 
 
+
+def image_tensor_to_data_url(image, max_edge=768):
+    """ComfyUI IMAGE テンソル [B,H,W,C] の先頭フレームを JPEG data URL にする。"""
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    arr = image[0].detach().cpu().numpy() if hasattr(image, "detach") else np.asarray(image[0])
+    arr = (np.clip(arr, 0.0, 1.0) * 255).astype("uint8")
+    img = Image.fromarray(arr).convert("RGB")
+    if max(img.size) > max_edge:
+        img.thumbnail((max_edge, max_edge))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=88)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 class JapaneseLLMPrompt:
     """日本語の指示 → 英語プロンプト（LLM変換）"""
 
@@ -218,8 +245,9 @@ class JapaneseLLMPrompt:
                 "model": (
                     "STRING",
                     {
-                        "default": "openrouter/free",
-                        "tooltip": "OpenRouterは末尾:freeが無料。openrouter/free は無料モデル自動選択。"
+                        "default": "google/gemma-4-31b-it:free",
+                        "tooltip": "OpenRouterは末尾:freeが無料。既定は画像が読めるGemma 4（FL2VA用）。"
+                        "画像なしなら z-ai/glm-5.3:free や openrouter/free も可。"
                         "Geminiの場合は gemini-2.5-flash-lite 等のモデル名。",
                     },
                 ),
@@ -238,7 +266,13 @@ class JapaneseLLMPrompt:
                     "FLOAT",
                     {"default": 0.7, "min": 0.0, "max": 2.0, "step": 0.05},
                 ),
-            }
+            },
+            "optional": {
+                "image": (
+                    "IMAGE",
+                    {"tooltip": "FL2VAの開始フレーム画像。つなぐとLLMが画像を見てプロンプトを書く（画像対応モデル必須）。"},
+                ),
+            },
         }
 
     RETURN_TYPES = ("STRING",)
@@ -246,14 +280,15 @@ class JapaneseLLMPrompt:
     FUNCTION = "run"
     CATEGORY = "LLMプロンプト変換"
 
-    def run(self, api, model, japanese, system_prompt, temperature):
-        text = convert_prompt(api, model, japanese, system_prompt, temperature)
+    def run(self, api, model, japanese, system_prompt, temperature, image=None):
+        data_url = image_tensor_to_data_url(image) if image is not None else None
+        text = convert_prompt(api, model, japanese, system_prompt, temperature, image_data_url=data_url)
         # プレビュー用にコンソールにも出す
         print(f"[LLMプロンプト変換] {api} / {model}\n{text}")
         return {"ui": {"text": [text]}, "result": (text,)}
 
     @classmethod
-    def IS_CHANGED(cls, api, model, japanese, system_prompt, temperature):
+    def IS_CHANGED(cls, api, model, japanese, system_prompt, temperature, image=None):
         # 同じ指示でも毎回変換し直す（LLM応答は毎回変わるためキャッシュしない）
         return float("nan")
 
