@@ -222,9 +222,9 @@ def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:500]
             last_error = RuntimeError(f"{api} API エラー HTTP {e.code} ({attempt_model}): {body}")
-            if e.code != 429:
+            if e.code not in (429, 500, 502, 503, 504):
                 raise last_error from e
-            print(f"[LLMプロンプト変換] {attempt_model} は429（共有枠の上限）。次のモデルを試します")
+            print(f"[LLMプロンプト変換] {attempt_model} は{e.code}（混雑/一時障害）。次のモデルを試します")
         except urllib.error.URLError as e:
             raise RuntimeError(f"{api} API に接続できません: {e.reason}") from e
     if data is None:
