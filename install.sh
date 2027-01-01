@@ -108,6 +108,162 @@ if [[ $(git -C "$REFMODB_DIR" rev-parse HEAD 2>/dev/null || true) != "$REFMODB_R
 fi
 "$PYTHON" -m pip install -c "$H3_POD_DIR/torch-constraints.txt" -r "$REFMODB_DIR/requirements.txt"
 
+
+# Japanese -> English prompt conversion node (OpenRouter/Gemini, key from env var only).
+LLM_NODE_DIR="$H3_POD_DIR/ComfyUI/custom_nodes/ComfyUI-LLM-Prompt-JP"
+mkdir -p "$LLM_NODE_DIR"
+cat > "$LLM_NODE_DIR/__init__.py" <<'H3_EMBED_LLM_NODE_PY'
+"""ComfyUI-LLM-Prompt-JP
+
+日本語の短い指示を、LLM（OpenRouter / Gemini）で英語の詳しい
+動画生成プロンプトに変換するカスタムノード。
+
+APIキーはワークフローJSONに書かない。環境変数から読む:
+  OPENROUTER_API_KEY / GEMINI_API_KEY
+（生成動画のメタデータにワークフローが埋め込まれるため）
+"""
+
+import json
+import os
+import urllib.error
+import urllib.request
+
+DEFAULT_SYSTEM_PROMPT = """You convert a short Japanese instruction into a detailed English prompt for a video generation model (MiniMax H3).
+
+Rules:
+- Output ONLY the English prompt. No explanations, no headings, no quotation marks around the whole prompt.
+- Order: subject and action/motion first, then camera, then sound, and end with: Natural motion, realistic style.
+- Describe motion concretely and in sequence, fitting the requested duration if given. Cut wasted transit.
+- Camera: keep it fixed unless instructed otherwise. Always include wording that there is no zoom in and no zoom out, and no cutaway.
+- If a man is present but not the actor, state explicitly that he remains completely still and motionless.
+- Sound: describe the soundscape (ambient sounds, voices, dialogue lines if given). State no background music unless instructed.
+- Keep every detail from the Japanese instruction; do not add new characters or events."""
+
+
+def _endpoint_and_key(api):
+    if api == "Gemini":
+        # Gemini の OpenAI 互換エンドポイント
+        return (
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            os.environ.get("GEMINI_API_KEY", "").strip(),
+            "GEMINI_API_KEY",
+        )
+    return (
+        "https://openrouter.ai/api/v1/chat/completions",
+        os.environ.get("OPENROUTER_API_KEY", "").strip(),
+        "OPENROUTER_API_KEY",
+    )
+
+
+def convert_prompt(api, model, japanese, system_prompt, temperature, timeout=120):
+    """LLM を呼んで英語プロンプト文字列を返す。失敗時は RuntimeError。"""
+    url, key, env_name = _endpoint_and_key(api)
+    if not key:
+        raise RuntimeError(
+            f"環境変数 {env_name} が設定されていません。"
+            "ComfyUI 起動前に export してください（ワークフローには書かない）。"
+        )
+    if not japanese.strip():
+        raise RuntimeError("「日本語の指示」が空です。")
+    if not model.strip():
+        raise RuntimeError("「モデル名」が空です。")
+
+    payload = {
+        "model": model.strip(),
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": japanese},
+        ],
+        "temperature": float(temperature),
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")[:500]
+        raise RuntimeError(f"{api} API エラー HTTP {e.code}: {body}") from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"{api} API に接続できません: {e.reason}") from e
+
+    try:
+        text = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as e:
+        raise RuntimeError(f"{api} の応答形式が想定と違います: {str(data)[:500]}") from e
+    text = (text or "").strip()
+    if not text:
+        raise RuntimeError(
+            f"{api} が空の応答を返しました（フィルタで拒否された可能性があります）。"
+            "モデルを変えるか、指示の表現を弱めてください。"
+        )
+    return text
+
+
+class JapaneseLLMPrompt:
+    """日本語の指示 → 英語プロンプト（LLM変換）"""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "api": (["OpenRouter", "Gemini"], {"default": "OpenRouter"}),
+                "model": (
+                    "STRING",
+                    {
+                        "default": "openrouter/free",
+                        "tooltip": "OpenRouterは末尾:freeが無料。openrouter/free は無料モデル自動選択。"
+                        "Geminiの場合は gemini-2.5-flash-lite 等のモデル名。",
+                    },
+                ),
+                "japanese": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": "水着の女性がプールサイドでゆっくり脱ぐ、カメラ固定、BGMなし、10秒",
+                    },
+                ),
+                "system_prompt": (
+                    "STRING",
+                    {"multiline": True, "default": DEFAULT_SYSTEM_PROMPT},
+                ),
+                "temperature": (
+                    "FLOAT",
+                    {"default": 0.7, "min": 0.0, "max": 2.0, "step": 0.05},
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("英語プロンプト",)
+    FUNCTION = "run"
+    CATEGORY = "LLMプロンプト変換"
+
+    def run(self, api, model, japanese, system_prompt, temperature):
+        text = convert_prompt(api, model, japanese, system_prompt, temperature)
+        # プレビュー用にコンソールにも出す
+        print(f"[LLMプロンプト変換] {api} / {model}\n{text}")
+        return {"ui": {"text": [text]}, "result": (text,)}
+
+    @classmethod
+    def IS_CHANGED(cls, api, model, japanese, system_prompt, temperature):
+        # 同じ指示でも毎回変換し直す（LLM応答は毎回変わるためキャッシュしない）
+        return float("nan")
+
+
+NODE_CLASS_MAPPINGS = {"JapaneseLLMPrompt": JapaneseLLMPrompt}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "JapaneseLLMPrompt": "日本語→英語プロンプト（LLM変換）"
+}
+H3_EMBED_LLM_NODE_PY
+
 cat > "$H3_POD_DIR/models.json" <<'H3_EMBED_MODELS_JSON'
 {
   "files": [
@@ -334,7 +490,7 @@ def restart(root,port):
     wait_for_port(listen,port)
     env=os.environ.copy();env.update(HF_HOME=str(root/'cache/hf'),PYTHONUNBUFFERED='1')
     command=[str(root/'venv/bin/python'),str(root/'ComfyUI/main.py'),'--listen',listen,'--port',str(port),
-             '--disable-all-custom-nodes','--whitelist-custom-nodes','ComfyUI-H3-RefMods-Lab','ComfyUI-MiniMaxH3Mod','--disable-auto-launch']
+             '--disable-all-custom-nodes','--whitelist-custom-nodes','ComfyUI-H3-RefMods-Lab','ComfyUI-MiniMaxH3Mod','ComfyUI-LLM-Prompt-JP','--disable-auto-launch']
     log=root/'comfyui.log'
     with log.open('ab',buffering=0) as f:
         process=subprocess.Popen(command,cwd=root/'ComfyUI',env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
@@ -349,7 +505,7 @@ def restart(root,port):
             required = {'H3RefModLabCreate', 'H3RefModLabCreateVideo', 'H3RefModLabCreateAudio', 'H3RefModLabCombineV2',
                         'H3RefModLabSave', 'H3RefModLabLoad', 'H3RefModLabTextEncode',
                         'MiniMaxH3RefModExtract', 'MiniMaxH3RefModFolderLoader',
-                        'MiniMaxH3RefModsLoader', 'MiniMaxH3RefModApply'}
+                        'MiniMaxH3RefModsLoader', 'MiniMaxH3RefModApply', 'JapaneseLLMPrompt'}
             if required - set(info):
                 raise RuntimeError('Missing RefMod nodes: '+', '.join(sorted(required - set(info))))
             for n in graph.values():
